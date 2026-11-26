@@ -1,0 +1,234 @@
+
+#include <WiFi.h>
+#include <WebServer.h>
+
+// ==================================================
+// VOLTWALK - ESP32-C3
+// VERSION 6
+// ==================================================
+
+// ---------------- WIFI ----------------
+
+const char* WIFI_SSID = "Informatica2043";
+const char* WIFI_PASSWORD = "Info20432025+";
+
+WebServer server(80);
+
+// ---------------- SENSOR ----------------
+
+#define PIN_SENSOR 0
+
+const float VOLTAJE_REFERENCIA = 3.3;
+const float ADC_MAXIMO = 4095.0;
+
+// ---------------- CAPACITOR ----------------
+
+// Capacitor de 470 microfaradios
+const float CAPACIDAD = 470.0 / 1000000.0;
+
+// ---------------- DETECCION ----------------
+
+// Variacion minima para detectar una pisada
+const float UMBRAL_VOLTAJE = 1.00;
+
+// Variacion permitida para considerar estable
+const float UMBRAL_REARME = 0.10;
+
+// Tiempo minimo entre detecciones
+const unsigned long TIEMPO_ENTRE_PISADAS = 700;
+
+// Cantidad de lecturas para reducir ruido
+const int CANTIDAD_MUESTRAS = 20;
+
+// ---------------- VARIABLES ----------------
+
+float voltajeFiltrado = 0;
+float voltajeBase = 0;
+
+float energia = 0;
+float energiaTotal = 0;
+float energiaAnterior = 0;
+
+int pasos = 0;
+
+unsigned long ultimaPisada = 0;
+
+bool sensorInicializado = false;
+
+// ---------------- CALCULO DE ENERGIA ----------------
+
+float calcularEnergia(float voltaje) {
+
+  return 0.5 * CAPACIDAD * voltaje * voltaje;
+
+}
+
+// ---------------- API VOLTWALK ----------------
+
+void enviarTiles() {
+
+  String json = "[";
+
+  json += "{";
+  json += "\"id\":1,";
+  json += "\"energia\":" + String(energia, 6) + ",";
+  json += "\"estado\":\"activo\",";
+  json += "\"pasos\":" + String(pasos) + ",";
+  json += "\"energia_total\":" + String(energiaTotal, 6);
+  json += "}";
+
+  json += "]";
+
+  server.send(200, "application/json", json);
+
+}
+
+// ---------------- CONEXION WIFI ----------------
+
+void conectarWiFi() {
+
+  WiFi.mode(WIFI_STA);
+  WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
+
+  Serial.println("Conectando al Wi-Fi...");
+
+  while (WiFi.status() != WL_CONNECTED) {
+
+    delay(500);
+
+  }
+
+  Serial.println("Wi-Fi conectado correctamente");
+
+  Serial.print("Direccion IP del ESP32: ");
+  Serial.println(WiFi.localIP());
+
+}
+
+// ---------------- SETUP ----------------
+
+void setup() {
+
+  Serial.begin(115200);
+
+  analogReadResolution(12);
+
+  pinMode(PIN_SENSOR, INPUT);
+
+  Serial.println("================================");
+  Serial.println("VOLTWALK - ESP32-C3");
+  Serial.println("Version: 6");
+  Serial.println("================================");
+
+  conectarWiFi();
+
+  server.on("/tiles", HTTP_GET, enviarTiles);
+
+  server.begin();
+
+  Serial.println("Servidor VOLTWALK iniciado");
+
+}
+
+// ---------------- LOOP ----------------
+
+void loop() {
+
+  server.handleClient();
+
+  // ----------------------------------
+  // LECTURA PROMEDIADA DEL SENSOR
+  // ----------------------------------
+
+  long sumaLecturas = 0;
+
+  for (int i = 0; i < CANTIDAD_MUESTRAS; i++) {
+
+    sumaLecturas += analogRead(PIN_SENSOR);
+
+    delay(2);
+
+  }
+
+  int lectura = sumaLecturas / CANTIDAD_MUESTRAS;
+
+  // Convertir lectura ADC a voltios
+
+  voltajeFiltrado =
+    lectura * VOLTAJE_REFERENCIA / ADC_MAXIMO;
+
+  // ----------------------------------
+  // INICIALIZAR SENSOR
+  // ----------------------------------
+
+  if (!sensorInicializado) {
+
+    voltajeBase = voltajeFiltrado;
+
+    energiaAnterior = calcularEnergia(voltajeFiltrado);
+
+    energia = energiaAnterior;
+
+    sensorInicializado = true;
+
+    return;
+
+  }
+
+  // ----------------------------------
+  // CALCULAR ENERGIA
+  // ----------------------------------
+
+  energia = calcularEnergia(voltajeFiltrado);
+
+  // ----------------------------------
+  // DETECTAR PISADAS
+  // ----------------------------------
+
+  float diferenciaVoltaje =
+    voltajeFiltrado - voltajeBase;
+
+  if (
+    diferenciaVoltaje >= UMBRAL_VOLTAJE &&
+    millis() - ultimaPisada >= TIEMPO_ENTRE_PISADAS
+  ) {
+
+    pasos++;
+
+    ultimaPisada = millis();
+
+    voltajeBase = voltajeFiltrado;
+
+  }
+
+  // ----------------------------------
+  // REARMAR DETECTOR
+  // ----------------------------------
+
+  if (
+    abs(voltajeFiltrado - voltajeBase)
+    < UMBRAL_REARME
+  ) {
+
+    voltajeBase = voltajeFiltrado;
+
+  }
+
+  // ----------------------------------
+  // ACUMULAR ENERGIA
+  // ----------------------------------
+
+  float diferenciaEnergia =
+    energia - energiaAnterior;
+
+  if (diferenciaEnergia > 0) {
+
+    energiaTotal += diferenciaEnergia;
+
+  }
+
+  energiaAnterior = energia;
+
+  delay(5);
+
+}
